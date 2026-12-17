@@ -1,0 +1,211 @@
+'use strict';
+{
+// ---------- Outils ----------
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const now=()=>new Date().toISOString();
+const uid=p=>p+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+const fmtDate=d=>new Date(d).toLocaleString('fr-FR',{weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
+const toast=m=>{const t=$('#toast');t.textContent=m;t.style.display='block';clearTimeout(t._h);t._h=setTimeout(()=>t.style.display='none',3500)};
+const FAM={bio:['Biophonie (vivant)','var(--bio)'],geo:['Géophonie (eau, vent)','var(--geo)'],anth:['Empreinte humaine','var(--anth)'],traf:['Trafic','var(--traf)']};
+const famColor=f=>(FAM[f]||FAM.bio)[1];
+
+// ---------- Stockage (IndexedDB, dans le téléphone) ----------
+let idb;
+const openDB=()=>new Promise((ok,ko)=>{const r=indexedDB.open('carte-sonore',1);
+  r.onupgradeneeded=()=>{const d=r.result;d.createObjectStore('lieux',{keyPath:'id'});d.createObjectStore('photos',{keyPath:'id'});d.createObjectStore('meta')};
+  r.onsuccess=()=>ok(r.result);r.onerror=()=>ko(r.error)});
+const tx=(store,mode,fn)=>new Promise((ok,ko)=>{const t=idb.transaction(store,mode);const s=t.objectStore(store);const res=fn(s);t.oncomplete=()=>ok(res&&'result' in res?res.result:res);t.onerror=()=>ko(t.error)});
+const getAll=store=>tx(store,'readonly',s=>s.getAll());
+const put=(store,v,k)=>tx(store,'readwrite',s=>k===undefined?s.put(v):s.put(v,k));
+const get=(store,k)=>tx(store,'readonly',s=>s.get(k));
+const del=(store,k)=>tx(store,'readwrite',s=>s.delete(k));
+
+let lieux={},sel=null,view='carte',me=null,meAcc=null,heading=null,goal=null,placing=null,pendingPhoto=null,urls=[];
+async function save(l){l.maj=now();lieux[l.id]=l;await put('lieux',l)}
+const visibles=()=>Object.values(lieux).filter(l=>!l.supprime).sort((a,b)=>(a.num||999)-(b.num||999));
+
+// ---------- Carte ----------
+const map=L.map('map',{zoomSnap:.25,minZoom:13,maxZoom:20,attributionControl:true});
+map.attributionControl.setPrefix('').addAttribution('© contributeurs OpenStreetMap, via Overture Maps');
+let B={W:6.163,E:6.224,S:48.698,N:48.746};
+map.fitBounds([[48.703,6.171],[48.7415,6.215]]);
+const layer=L.layerGroup().addTo(map);
+let meMk=null,meCircle=null,line=null,fitted=false;
+async function loadBasemap(){try{B=await (await fetch('bounds.json')).json();const t=await (await fetch('map.svg')).text();
+  const el=new DOMParser().parseFromString(t,'image/svg+xml').documentElement;
+  L.svgOverlay(el,[[B.S,B.W],[B.N,B.E]],{interactive:false}).addTo(map).bringToBack();
+  map.setMaxBounds([[B.S-.01,B.W-.02],[B.N+.01,B.E+.02]])}catch(e){toast('Fond de carte indisponible')}}
+function pin(l){const fait=(l.visites||[]).length>0;return L.divIcon({className:'',html:`<div class="pin${l.approx?' approx':''}${sel===l.id?' sel':''}${fait?' fait':''}" style="background:${famColor(l.famille)}"><b>${esc(l.num)}</b></div>`,iconSize:[32,32],iconAnchor:[16,32]})}
+function draw(){layer.clearLayers();for(const l of visibles()){if(l.lat==null)continue;L.marker([l.lat,l.lng],{icon:pin(l),title:l.nom,keyboard:true}).on('click',()=>openLieu(l.id)).addTo(layer)}}
+
+// ---------- Position GPS ----------
+const R=Math.PI/180;
+function dist(a,b){const dl=(b[0]-a[0])*R,dn=(b[1]-a[1])*R,x=Math.sin(dl/2)**2+Math.cos(a[0]*R)*Math.cos(b[0]*R)*Math.sin(dn/2)**2;return 2*6371e3*Math.asin(Math.sqrt(x))}
+function bearing(a,b){const y=Math.sin((b[1]-a[1])*R)*Math.cos(b[0]*R),x=Math.cos(a[0]*R)*Math.sin(b[0]*R)-Math.sin(a[0]*R)*Math.cos(b[0]*R)*Math.cos((b[1]-a[1])*R);return(Math.atan2(y,x)/R+360)%360}
+const fmtD=m=>m<1000?Math.round(m)+' m':(m/1000).toFixed(1).replace('.',',')+' km';
+const CARD=['N','NE','E','SE','S','SO','O','NO'];
+let watchId=null;
+function startWatch(){if(watchId!=null||!navigator.geolocation)return;
+  watchId=navigator.geolocation.watchPosition(p=>{me=[p.coords.latitude,p.coords.longitude];meAcc=p.coords.accuracy;
+    if(!meMk){meMk=L.marker(me,{icon:L.divIcon({className:'',html:'<div class="me"></div>',iconSize:[20,20],iconAnchor:[10,10]}),zIndexOffset:1000}).addTo(map);meCircle=L.circle(me,{radius:meAcc,weight:1,color:'#1a73e8',fillOpacity:.08,interactive:false}).addTo(map)}
+    else{meMk.setLatLng(me);meCircle.setLatLng(me).setRadius(meAcc)}
+    updNav()},e=>{if(e.code===1)toast('Position refusée : autorise la localisation pour Safari dans Réglages > Confidentialité');watchId=null},{enableHighAccuracy:true,maximumAge:3000})}
+function getPos(){return new Promise(ok=>{if(!navigator.geolocation)return ok(null);
+  navigator.geolocation.getCurrentPosition(p=>ok({lat:p.coords.latitude,lng:p.coords.longitude,acc:Math.round(p.coords.accuracy)}),()=>ok(me?{lat:me[0],lng:me[1],acc:Math.round(meAcc||0)}:null),{enableHighAccuracy:true,timeout:15000,maximumAge:5000})})}
+$('#moi').addEventListener('click',()=>{startWatch();if(me)map.setView(me,Math.max(map.getZoom(),17));else toast('Recherche de ta position…')});
+
+// Boussole (pour orienter la flèche dans le sens du téléphone)
+function onOrient(e){if(e.webkitCompassHeading!=null)heading=e.webkitCompassHeading;else if(e.absolute&&e.alpha!=null)heading=360-e.alpha;updArrow()}
+async function startCompass(){try{if(typeof DeviceOrientationEvent!=='undefined'&&DeviceOrientationEvent.requestPermission){const r=await DeviceOrientationEvent.requestPermission();if(r!=='granted'){toast('Boussole refusée');return}}
+  addEventListener('deviceorientationabsolute',onOrient);addEventListener('deviceorientation',onOrient);toast('Boussole activée : tiens le téléphone à plat')}catch{toast('Boussole indisponible')}}
+
+// ---------- Y aller ----------
+function startGo(id){goal=id;fitted=false;startWatch();const l=lieux[id];if(!me)map.setView([l.lat,l.lng],17);renderNav();updNav()}
+function stopGo(){goal=null;if(line){map.removeLayer(line);line=null}renderNav()}
+function renderNav(){const box=$('#navbox');if(!box)return;const l=lieux[goal];
+  if(!l||goal!==sel){box.innerHTML='';return}
+  box.innerHTML=`<div class="nav"><svg class="arrow" viewBox="-42 -42 84 84" aria-hidden="true"><circle r="40" fill="var(--card)" stroke="var(--line)" stroke-width="2"/><text y="-28" text-anchor="middle" font-size="11" fill="var(--mute)" id="nordN">N</text><path id="fleche" d="M0,-30 L16,20 L0,9 L-16,20Z" fill="#1a73e8"/></svg>
+  <div><div class="dist" id="navD">…</div><div class="mute" id="navT">Recherche de ta position…</div></div></div>
+  <div class="row"><button class="btn alt" data-a="compass">Boussole</button><a class="btn alt" href="https://maps.apple.com/?daddr=${l.lat},${l.lng}&dirflg=w" target="_blank" rel="noopener">Itinéraire dans Plans</a><button class="btn alt" data-a="stopgo">Arrêter</button></div>`}
+function updArrow(){const f=$('#fleche'),l=lieux[goal];if(!f||!l||!me)return;const b=bearing(me,[l.lat,l.lng]);const rot=heading==null?b:b-heading;f.setAttribute('transform',`rotate(${rot.toFixed(0)})`);const n=$('#nordN');if(n)n.setAttribute('transform',`rotate(${heading==null?0:-heading} 0 0)`)}
+function updNav(){const l=lieux[goal];if(!l||!me)return;const t=[l.lat,l.lng],d=dist(me,t),b=bearing(me,t);
+  if(line)line.setLatLngs([me,t]);else line=L.polyline([me,t],{color:'#1a73e8',weight:4,dashArray:'8 8',interactive:false}).addTo(map);
+  const bb=L.latLngBounds([me,t]);const op=side.classList.contains('open'),narrow=innerWidth<=760;const pad={paddingTopLeft:[30,30],paddingBottomRight:[op&&!narrow?430:30,op&&narrow?side.offsetHeight+30:30],maxZoom:18};if(!fitted||!map.getBounds().contains(bb)){map.fitBounds(bb,pad);fitted=true}
+  const D=$('#navD'),T=$('#navT');if(D){D.textContent=fmtD(d);T.textContent=d<25?'Tu y es !':`vers le ${CARD[Math.round(b/45)%8]} · environ ${Math.max(1,Math.round(d/75))} min à pied · précision ${Math.round(meAcc)} m`}
+  updArrow()}
+
+// ---------- Panneau ----------
+const side=$('#side');
+function openSide(h,full){side.innerHTML='<button class="close" aria-label="Fermer" data-a="close">×</button>'+h;side.classList.add('open');side.classList.toggle('full',!!full);side.scrollTop=0}
+function closeSide(){side.classList.remove('open');sel=null;draw()}
+function freeUrls(){urls.forEach(u=>URL.revokeObjectURL(u));urls=[]}
+
+async function openLieu(id){sel=id;const l=lieux[id];if(!l)return;draw();freeUrls();
+  const photos=[];for(const pid of l.photos||[]){const p=await get('photos',pid);if(p){const u=URL.createObjectURL(p.blob);urls.push(u);photos.push(`<div class="ph"><img src="${u}" alt="Photo"><button class="del" data-a="delphoto" data-id="${esc(pid)}" aria-label="Supprimer la photo">✕</button></div>`)}}
+  const vis=(l.visites||[]).slice().reverse().map(v=>`<div class="visite"><b>${esc(fmtDate(v.at))}</b><div class="mute">${v.lat!=null?'GPS ± '+esc(v.acc)+' m':'Sans GPS'}${v.meteo?' · '+esc(v.meteo):''}${v.vent?' · vent '+esc(v.vent):''}${v.db?' · '+esc(v.db)+' dB':''}</div>${v.phrase?`<div>${esc(v.phrase)}</div>`:''}<div class="row"><button class="btn alt" data-a="editvis" data-id="${esc(v.id)}">Compléter la fiche</button></div></div>`).join('');
+  openSide(`<div class="mute">Lieu n° ${esc(l.num)}</div><h2>${esc(l.nom)}</h2>
+  <span class="tag" style="background:${famColor(l.famille)}">${esc((FAM[l.famille]||FAM.bio)[0])}</span>${l.approx?'<span class="tag" style="background:#777">Position à vérifier</span>':''}
+  ${l.lat==null?'<p class="mute">Pas encore placé sur la carte.</p>':`<div class="row"><button class="btn big" data-a="go">Y aller</button></div>`}
+  <div id="navbox"></div>
+  <div class="row"><button class="btn" data-a="here">Je suis sur place</button><button class="btn" data-a="photo">Photo</button></div>
+  <div class="row"><button class="btn alt" data-a="gps">Placer à ma position</button><button class="btn alt" data-a="place">Placer sur la carte</button></div>
+  <p><b>Quand :</b> ${esc(l.moments)||'—'}<br><b>Quoi chercher :</b> ${esc(l.technique)||'—'}</p>
+  <div id="photoPrev"></div>
+  <h3>Photos (${photos.length})</h3><div class="photos">${photos.join('')||'<span class="mute">Aucune photo.</span>'}</div>
+  <h3>Visites (${(l.visites||[]).length})</h3>${vis||'<p class="mute">Pas encore de visite. Touche « Je suis sur place » en arrivant : l\'heure servira à retrouver tes fichiers du H5.</p>'}
+  <h3>Notes</h3><textarea id="notes" rows="3" placeholder="Ce que tu entends, ce qui change…">${esc(l.notes)}</textarea>
+  <div class="row"><button class="btn alt" data-a="savenotes">Enregistrer les notes</button><button class="btn alt" data-a="editlieu">Modifier le lieu</button></div>`);
+  renderNav();if(goal===id)updNav()}
+
+function editLieu(l){openSide(`<h2>${l._new?'Nouveau lieu':'Modifier le lieu'}</h2>
+  <label>Nom<input id="eNom" value="${esc(l.nom)}"></label>
+  <label>Famille<select id="eFam">${Object.entries(FAM).map(([k,v])=>`<option value="${k}"${k===l.famille?' selected':''}>${esc(v[0])}</option>`).join('')}</select></label>
+  <label>Quand y aller<input id="eMom" value="${esc(l.moments)}"></label>
+  <label>Quoi chercher<input id="eTech" value="${esc(l.technique)}"></label>
+  <div class="row"><button class="btn" data-a="savelieu">Enregistrer</button>${l._new?'':'<button class="btn warn" data-a="dellieu">Supprimer le lieu</button>'}</div>`)}
+
+const VF=[['meteo','Météo (ciel, température)'],['vent','Vent'],['db','Niveau moyen (dB)'],['jour','Jour particulier']];
+function editVisite(l,v){const k=(n,t)=>`<label class="chk"><input type="checkbox" id="v_${n}"${v[n]?' checked':''}>${t}</label><input id="v_${n}T" value="${esc(v[n+'T'])}" placeholder="Quoi ?">`;
+  const s=(n,t)=>`<label>${t}<select id="v_${n}"><option value=""></option>${[1,2,3,4,5].map(i=>`<option${+v[n]===i?' selected':''}>${i}</option>`).join('')}</select></label>`;
+  openSide(`<div class="mute">${esc(l.nom)}</div><h2>Fiche du ${esc(fmtDate(v.at))}</h2>
+  <div class="mute">${v.lat!=null?`GPS ${v.lat.toFixed(5)}, ${v.lng.toFixed(5)} (± ${esc(v.acc)} m)`:'Pas de position GPS'}</div>
+  <div class="grid2"><label>Météo<input id="v_meteo" value="${esc(v.meteo)}" placeholder="Soleil, 8 °C"></label>
+  <label>Vent<select id="v_vent">${['','nul','faible','fort'].map(o=>`<option${v.vent===o?' selected':''}>${o}</option>`).join('')}</select></label>
+  <label>Niveau (dB)<input id="v_db" inputmode="decimal" value="${esc(v.db)}"></label>
+  <label>Jour<select id="v_jour">${['','semaine','dimanche','férié','vacances','neige'].map(o=>`<option${v.jour===o?' selected':''}>${o}</option>`).join('')}</select></label></div>
+  <h3>Ce qu'on entend</h3>${k('geo','Géophonie (vent, eau, pluie)')}${k('bio','Biophonie (oiseaux, insectes…)')}${k('anth','Anthropophonie (trafic, voix, cloches…)')}
+  <h3>Lecture à la Schafer</h3><label>Tonalité (le fond)<input id="v_tonalite" value="${esc(v.tonalite)}"></label><label>Signaux<input id="v_signaux" value="${esc(v.signaux)}"></label><label>Empreinte du lieu<input id="v_empreinte" value="${esc(v.empreinte)}"></label>
+  <div class="grid2">${s('calme','Calme (1 à 5)')}${s('vivant','Vivant (1 à 5)')}</div>
+  <label>Une phrase<textarea id="v_phrase" rows="2">${esc(v.phrase)}</textarea></label>
+  <div class="row"><button class="btn" data-a="savevis" data-id="${esc(v.id)}">Enregistrer la fiche</button><button class="btn warn" data-a="delvis" data-id="${esc(v.id)}">Supprimer</button></div>`,true)}
+function readVisite(v){for(const n of ['meteo','vent','db','jour','tonalite','signaux','empreinte','calme','vivant','phrase'])v[n]=$('#v_'+n).value.trim();for(const n of ['geo','bio','anth']){v[n]=$('#v_'+n).checked;v[n+'T']=$('#v_'+n+'T').value.trim()}v.maj=now();return v}
+
+function showList(){const arr=visibles().map(l=>({l,d:me&&l.lat!=null?dist(me,[l.lat,l.lng]):null}));
+  if(me)arr.sort((a,b)=>(a.d??1e9)-(b.d??1e9));
+  openSide(`<h2>Les lieux</h2><p class="mute">${arr.length} lieux${me?', du plus proche au plus loin':''}. Pointillés : position à vérifier. Halo jaune : déjà visité.</p>
+  <ul class="list">${arr.map(({l,d})=>`<li data-a="open" data-id="${esc(l.id)}"><i class="dot" style="background:${famColor(l.famille)}"></i><div style="flex:1"><b>${esc(l.num)}. ${esc(l.nom)}</b><div class="mute">${l.lat==null?'Pas encore placé · ':''}${(l.visites||[]).length} visite(s) · ${(l.photos||[]).length} photo(s)</div></div>${d!=null?`<span class="mute">${fmtD(d)}</span>`:''}</li>`).join('')}</ul>
+  <div class="row"><button class="btn" data-a="new">Ajouter un lieu ici</button></div>`,true)}
+
+// ---------- Envoi au Mac ----------
+const b64=blob=>new Promise(ok=>{const r=new FileReader();r.onload=()=>ok(String(r.result).split(',')[1]);r.readAsDataURL(blob)});
+async function showEnvoi(){const all=await getAll('photos'),sent=new Set((await get('meta','envoyees'))||[]),last=await get('meta','dernierEnvoi');
+  const nv=all.filter(p=>!sent.has(p.id)).length,nvis=visibles().reduce((a,l)=>a+(l.visites||[]).length,0);
+  openSide(`<h2>Envoyer au Mac</h2>
+  <div class="stat"><div><b>${visibles().length}</b>lieux</div><div><b>${nvis}</b>visites</div><div><b>${all.length}</b>photos</div><div><b>${nv}</b>photos jamais envoyées</div></div>
+  <p class="mute">${last?'Dernier envoi : '+esc(fmtDate(last)):'Aucun envoi pour l\'instant.'}</p>
+  <p>Crée un fichier avec tes lieux, tes fiches et tes photos, puis choisis <b>AirDrop</b> et ton Mac. Le logiciel du Mac le rangera.</p>
+  <label class="chk"><input type="checkbox" id="toutes">Inclure toutes les photos (sinon seulement les nouvelles)</label>
+  <div class="row"><button class="btn big" data-a="export">Envoyer</button></div>
+  <h3>Recevoir</h3><p class="mute">Pour restaurer une sauvegarde ou récupérer les données du Mac.</p>
+  <div class="row"><button class="btn alt" data-a="import">Importer un fichier</button></div>
+  <h3>Sécurité des données</h3><p class="mute" id="persist">Vérification…</p>`,true);
+  try{const p=navigator.storage&&await navigator.storage.persist();$('#persist').textContent=p?'Les données sont protégées contre l\'effacement automatique de Safari.':'Safari peut effacer les données d\'une appli peu utilisée : envoie-les au Mac régulièrement.'}catch{$('#persist').textContent='Envoie tes données au Mac régulièrement.'}}
+async function doExport(){const toutes=$('#toutes')?.checked;toast('Préparation du fichier…');
+  const sent=new Set((await get('meta','envoyees'))||[]);const all=await getAll('photos');const ph=[];
+  for(const p of all){if(!toutes&&sent.has(p.id))continue;ph.push({id:p.id,lieu:p.lieu,at:p.at,lat:p.lat,lng:p.lng,jpeg:await b64(p.blob)})}
+  const data={format:'carte-sonore-malzeville',version:1,exporte:now(),lieux:Object.values(lieux),photos:ph};
+  const d=new Date(),p2=n=>String(n).padStart(2,'0');
+  const name=`carte-sonore-${d.getFullYear()}${p2(d.getMonth()+1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}.json`;
+  const file=new File([JSON.stringify(data)],name,{type:'application/json'});
+  const done=async()=>{for(const x of ph)sent.add(x.id);await put('meta',[...sent],'envoyees');await put('meta',now(),'dernierEnvoi');showEnvoi()};
+  if(navigator.canShare&&navigator.canShare({files:[file]})){try{await navigator.share({files:[file],title:name});await done();toast('Envoyé')}catch(e){if(e.name!=='AbortError')toast('Partage impossible : '+e.message)}}
+  else{const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download=name;document.body.appendChild(a);a.click();a.remove();await done();toast('Fichier enregistré : '+name)}}
+async function doImport(file){try{const data=JSON.parse(await file.text());if(data.format!=='carte-sonore-malzeville')throw new Error('ce fichier ne vient pas de la carte sonore');
+  let n=0,np=0;for(const l of data.lieux||[]){const cur=lieux[l.id];if(!cur||(l.maj||'')>(cur.maj||'')){lieux[l.id]=l;await put('lieux',l);n++}}
+  for(const p of data.photos||[]){if(await get('photos',p.id))continue;const bin=Uint8Array.from(atob(p.jpeg),c=>c.charCodeAt(0));await put('photos',{id:p.id,lieu:p.lieu,at:p.at,lat:p.lat,lng:p.lng,blob:new Blob([bin],{type:'image/jpeg'})});np++}
+  draw();toast(`${n} lieu(x) et ${np} photo(s) mis à jour`);showEnvoi()}catch(e){toast('Import impossible : '+e.message)}}
+
+// ---------- Photo ----------
+async function shrink(file){const img=await createImageBitmap(file).catch(()=>null);if(!img)return file;const s=Math.min(1,1600/Math.max(img.width,img.height));const c=document.createElement('canvas');c.width=Math.round(img.width*s);c.height=Math.round(img.height*s);c.getContext('2d').drawImage(img,0,0,c.width,c.height);return await new Promise(r=>c.toBlob(r,'image/jpeg',.82))}
+$('#photoIn').addEventListener('change',e=>{const f=e.target.files[0];e.target.value='';if(!f)return;pendingPhoto=f;const u=URL.createObjectURL(f);urls.push(u);
+  const box=$('#photoPrev');if(box){box.innerHTML=`<h3>Nouvelle photo</h3><img src="${u}" alt="Aperçu" style="width:100%;border-radius:10px"><div class="row"><button class="btn" data-a="okphoto">Valider et ajouter</button><button class="btn alt" data-a="nophoto">Annuler</button></div>`;box.scrollIntoView({behavior:'smooth'})}});
+
+// ---------- Actions ----------
+let tmpLieu=null;
+side.addEventListener('click',async e=>{const t=e.target.closest('[data-a]');if(!t)return;const a=t.dataset.a,l=lieux[sel];
+  const confirm2=()=>{if(t.classList.contains('sure'))return true;t.classList.add('sure');const old=t.textContent;t.textContent='Sûr ?';setTimeout(()=>{if(t.isConnected){t.classList.remove('sure');t.textContent=old}},4000);return false};
+  switch(a){
+  case 'close':setView('carte');break;
+  case 'open':openLieu(t.dataset.id);break;
+  case 'go':startGo(sel);break;
+  case 'stopgo':stopGo();break;
+  case 'compass':startCompass();break;
+  case 'here':{const v={id:uid('v'),at:now()};l.visites=[...(l.visites||[]),v];await save(l);toast('Visite notée à '+new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'}));
+    editVisite(l,v);const p=await getPos();if(p){Object.assign(v,p);await save(l)}break}
+  case 'editvis':editVisite(l,l.visites.find(v=>v.id===t.dataset.id));break;
+  case 'savevis':{const v=l.visites.find(v=>v.id===t.dataset.id);readVisite(v);await save(l);toast('Fiche enregistrée');openLieu(l.id);break}
+  case 'delvis':if(!confirm2())return;l.visites=l.visites.filter(v=>v.id!==t.dataset.id);await save(l);openLieu(l.id);break;
+  case 'photo':$('#photoIn').click();break;
+  case 'okphoto':{if(!pendingPhoto)return;$('#photoPrev').innerHTML='<p class="mute">Enregistrement…</p>';const blob=await shrink(pendingPhoto);const id=uid('p');
+    await put('photos',{id,lieu:l.id,at:now(),lat:me?.[0]??null,lng:me?.[1]??null,blob});l.photos=[...(l.photos||[]),id];await save(l);pendingPhoto=null;toast('Photo ajoutée');openLieu(l.id);break}
+  case 'nophoto':pendingPhoto=null;$('#photoPrev').innerHTML='';break;
+  case 'delphoto':if(!confirm2())return;await del('photos',t.dataset.id);l.photos=l.photos.filter(x=>x!==t.dataset.id);await save(l);toast('Photo supprimée');openLieu(l.id);break;
+  case 'gps':{toast('Recherche de ta position…');const p=await getPos();if(!p){toast('Position introuvable : vérifie que la localisation est autorisée');return}
+    Object.assign(l,{lat:+p.lat.toFixed(6),lng:+p.lng.toFixed(6),approx:false});await save(l);map.setView([l.lat,l.lng],18);draw();openLieu(l.id);toast(`Lieu placé (précision ± ${p.acc} m)`);break}
+  case 'place':placing=sel;side.classList.remove('open');toast('Touche la carte à l\'endroit du lieu');break;
+  case 'savenotes':l.notes=$('#notes').value;await save(l);toast('Notes enregistrées');break;
+  case 'editlieu':editLieu(l);break;
+  case 'savelieu':{const x=tmpLieu&&tmpLieu.id===sel?tmpLieu:l;x.nom=$('#eNom').value.trim()||'Lieu sans nom';x.famille=$('#eFam').value;x.moments=$('#eMom').value;x.technique=$('#eTech').value;delete x._new;tmpLieu=null;await save(x);draw();openLieu(x.id);break}
+  case 'dellieu':if(!confirm2())return;l.supprime=true;await save(l);toast('Lieu supprimé');closeSide();break;
+  case 'new':{toast('Recherche de ta position…');const p=await getPos();const c=p?[p.lat,p.lng]:[map.getCenter().lat,map.getCenter().lng];
+    const num=Math.max(0,...Object.values(lieux).map(x=>+x.num||0))+1;tmpLieu={id:uid('l'),num,nom:'',famille:'bio',lat:+c[0].toFixed(6),lng:+c[1].toFixed(6),approx:!p,moments:'',technique:'',notes:'',photos:[],visites:[],_new:true};
+    lieux[tmpLieu.id]=tmpLieu;sel=tmpLieu.id;editLieu(tmpLieu);if(!p)toast('Pas de GPS : lieu placé au centre de la carte, à déplacer');break}
+  case 'export':doExport();break;
+  case 'import':$('#importIn').click();break}
+});
+$('#importIn').addEventListener('change',e=>{const f=e.target.files[0];e.target.value='';if(f)doImport(f)});
+map.on('click',async e=>{if(!placing)return;const l=lieux[placing];placing=null;if(!l)return;Object.assign(l,{lat:+e.latlng.lat.toFixed(6),lng:+e.latlng.lng.toFixed(6),approx:false});await save(l);draw();openLieu(l.id);toast('Lieu placé')});
+
+function setView(v){view=v;document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===v));
+  if(tmpLieu&&tmpLieu._new){delete lieux[tmpLieu.id];tmpLieu=null}
+  if(v==='carte')closeSide();else if(v==='lieux')showList();else if(v==='envoi')showEnvoi()}
+document.querySelector('nav').addEventListener('click',e=>{const b=e.target.closest('button');if(b)setView(b.dataset.v)});
+
+// ---------- Démarrage ----------
+(async()=>{try{idb=await openDB()}catch{toast('Stockage indisponible : ouvre l\'appli dans Safari, hors navigation privée');return}
+  loadBasemap();
+  if(!(await get('meta','initialise'))){try{const seed=await (await fetch('lieux-depart.json')).json();for(const l of seed)await put('lieux',l);await put('meta',now(),'initialise')}catch{toast('Lieux de départ introuvables')}}
+  for(const l of await getAll('lieux'))lieux[l.id]=l;draw();startWatch()})();
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+}

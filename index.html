@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Carte sonore de Malzéville</title>
+<meta name="theme-color" content="#2f7d5b">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Carte sonore">
+<link rel="apple-touch-icon" href="icone-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head><body>
+<header><h1>Carte sonore</h1>
+<nav><button data-v="carte" aria-pressed="true">Carte</button><button data-v="lieux">Lieux</button><button data-v="envoi">Envoyer</button></nav></header>
+<main><div id="map"></div>
+<button id="moi" class="rond" aria-label="Centrer sur ma position">◎</button>
+<aside id="side"></aside>
+<div class="legend"><span><i class="dot" style="background:var(--bio)"></i>Vivant</span><span><i class="dot" style="background:var(--geo)"></i>Eau, vent</span><span><i class="dot" style="background:var(--anth)"></i>Humain</span><span><i class="dot" style="background:var(--traf)"></i>Trafic</span></div>
+</main>
+<div class="toast" id="toast" role="status"></div>
+<input type="file" id="photoIn" accept="image/*" capture="environment" hidden>
+<input type="file" id="importIn" accept=".json,application/json" hidden>
+<script src="leaflet.js"></script>
+<script src="app.js"></script>
+</body></html>
