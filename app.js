@@ -46,33 +46,45 @@ function bearing(a,b){const y=Math.sin((b[1]-a[1])*R)*Math.cos(b[0]*R),x=Math.co
 const fmtD=m=>m<1000?Math.round(m)+' m':(m/1000).toFixed(1).replace('.',',')+' km';
 const CARD=['N','NE','E','SE','S','SO','O','NO'];
 let watchId=null;
+let course=null,prev=null;
+const meIcon=()=>L.divIcon({className:'',html:'<div class="me"><i class="cone" id="cone"></i><b></b></div>',iconSize:[44,44],iconAnchor:[22,22]});
 function startWatch(){if(watchId!=null||!navigator.geolocation)return;
-  watchId=navigator.geolocation.watchPosition(p=>{me=[p.coords.latitude,p.coords.longitude];meAcc=p.coords.accuracy;
-    if(!meMk){meMk=L.marker(me,{icon:L.divIcon({className:'',html:'<div class="me"></div>',iconSize:[20,20],iconAnchor:[10,10]}),zIndexOffset:1000}).addTo(map);meCircle=L.circle(me,{radius:meAcc,weight:1,color:'#1a73e8',fillOpacity:.08,interactive:false}).addTo(map)}
+  watchId=navigator.geolocation.watchPosition(p=>{const c=p.coords;me=[c.latitude,c.longitude];meAcc=c.accuracy;
+    if(c.heading!=null&&!isNaN(c.heading)&&(c.speed??0)>.6)course=c.heading;
+    else if(prev&&dist(prev,me)>8){course=bearing(prev,me)}
+    if(!prev||dist(prev,me)>8)prev=me;
+    if(!meMk){meMk=L.marker(me,{icon:meIcon(),zIndexOffset:1000,interactive:false}).addTo(map);meCircle=L.circle(me,{radius:meAcc,weight:1,color:'#1a73e8',fillOpacity:.08,interactive:false}).addTo(map)}
     else{meMk.setLatLng(me);meCircle.setLatLng(me).setRadius(meAcc)}
-    updNav()},e=>{if(e.code===1)toast('Position refusée : autorise la localisation pour Safari dans Réglages > Confidentialité');watchId=null},{enableHighAccuracy:true,maximumAge:3000})}
+    updCone();updNav()},e=>{if(e.code===1)toast('Position refusée : autorise la localisation pour ce site dans Safari');watchId=null},{enableHighAccuracy:true,maximumAge:2000})}
+const dir=()=>heading!=null?heading:course;
+function updCone(){const c=document.getElementById('cone');if(!c)return;const d=dir();c.style.display=d==null?'none':'block';if(d!=null)c.style.transform=`rotate(${d.toFixed(0)}deg)`}
 function getPos(){return new Promise(ok=>{if(!navigator.geolocation)return ok(null);
   navigator.geolocation.getCurrentPosition(p=>ok({lat:p.coords.latitude,lng:p.coords.longitude,acc:Math.round(p.coords.accuracy)}),()=>ok(me?{lat:me[0],lng:me[1],acc:Math.round(meAcc||0)}:null),{enableHighAccuracy:true,timeout:15000,maximumAge:5000})})}
 $('#moi').addEventListener('click',()=>{startWatch();if(me)map.setView(me,Math.max(map.getZoom(),17));else toast('Recherche de ta position…')});
 
-// Boussole (pour orienter la flèche dans le sens du téléphone)
-function onOrient(e){if(e.webkitCompassHeading!=null)heading=e.webkitCompassHeading;else if(e.absolute&&e.alpha!=null)heading=360-e.alpha;updArrow()}
-async function startCompass(){try{if(typeof DeviceOrientationEvent!=='undefined'&&DeviceOrientationEvent.requestPermission){const r=await DeviceOrientationEvent.requestPermission();if(r!=='granted'){toast('Boussole refusée');return}}
-  addEventListener('deviceorientationabsolute',onOrient);addEventListener('deviceorientation',onOrient);toast('Boussole activée : tiens le téléphone à plat')}catch{toast('Boussole indisponible')}}
+// Boussole : oriente le triangle et la flèche dans le sens du téléphone
+let compassOn=false;
+function onOrient(e){let h=null;if(e.webkitCompassHeading!=null)h=e.webkitCompassHeading;else if(e.absolute&&e.alpha!=null)h=360-e.alpha;if(h==null)return;heading=(h+(screen.orientation?.angle||0))%360;updCone();updArrow()}
+function startCompass(){if(compassOn)return;const go=()=>{compassOn=true;addEventListener('deviceorientationabsolute',onOrient);addEventListener('deviceorientation',onOrient)};
+  try{if(typeof DeviceOrientationEvent!=='undefined'&&DeviceOrientationEvent.requestPermission){DeviceOrientationEvent.requestPermission().then(r=>r==='granted'?go():toast('Boussole refusée : la flèche suivra ta marche')).catch(()=>{})}else go()}catch{}}
 
-// ---------- Y aller ----------
-function startGo(id){goal=id;fitted=false;startWatch();const l=lieux[id];if(!me)map.setView([l.lat,l.lng],17);renderNav();updNav()}
-function stopGo(){goal=null;if(line){map.removeLayer(line);line=null}renderNav()}
-function renderNav(){const box=$('#navbox');if(!box)return;const l=lieux[goal];
-  if(!l||goal!==sel){box.innerHTML='';return}
-  box.innerHTML=`<div class="nav"><svg class="arrow" viewBox="-42 -42 84 84" aria-hidden="true"><circle r="40" fill="var(--card)" stroke="var(--line)" stroke-width="2"/><text y="-28" text-anchor="middle" font-size="11" fill="var(--mute)" id="nordN">N</text><path id="fleche" d="M0,-30 L16,20 L0,9 L-16,20Z" fill="#1a73e8"/></svg>
-  <div><div class="dist" id="navD">…</div><div class="mute" id="navT">Recherche de ta position…</div></div></div>
-  <div class="row"><button class="btn alt" data-a="compass">Boussole</button><a class="btn alt" href="https://maps.apple.com/?daddr=${l.lat},${l.lng}&dirflg=w" target="_blank" rel="noopener">Itinéraire dans Plans</a><button class="btn alt" data-a="stopgo">Arrêter</button></div>`}
-function updArrow(){const f=$('#fleche'),l=lieux[goal];if(!f||!l||!me)return;const b=bearing(me,[l.lat,l.lng]);const rot=heading==null?b:b-heading;f.setAttribute('transform',`rotate(${rot.toFixed(0)})`);const n=$('#nordN');if(n)n.setAttribute('transform',`rotate(${heading==null?0:-heading} 0 0)`)}
+// ---------- Y aller : bandeau de guidage sur la carte ----------
+const bar=document.createElement('div');bar.id='gpsbar';bar.hidden=true;document.querySelector('main').appendChild(bar);
+function startGo(id){startCompass();goal=id;fitted=false;startWatch();const l=lieux[id];side.classList.remove('open');sel=null;draw();
+  bar.hidden=false;bar.innerHTML=`<svg class="arrow" viewBox="-42 -42 84 84" aria-hidden="true"><circle r="40" fill="var(--card)" stroke="var(--line)" stroke-width="2"/><g id="rose"><text y="-27" text-anchor="middle" font-size="12" font-weight="700" fill="#c0392b">N</text></g><path id="fleche" d="M0,-30 L16,20 L0,9 L-16,20Z" fill="#1a73e8"/></svg>
+  <button class="info" data-a="fiche"><span class="dist" id="navD">…</span><span class="mute" id="navT">Recherche de ta position…</span><span class="nom">${esc(l.num)}. ${esc(l.nom)} · voir la fiche</span></button>
+  <button class="x" data-a="stopgo" aria-label="Arrêter le guidage">×</button>`;
+  if(!me)map.setView([l.lat,l.lng],17);updNav()}
+function stopGo(){goal=null;bar.hidden=true;bar.innerHTML='';if(line){map.removeLayer(line);line=null}}
+bar.addEventListener('click',e=>{const t=e.target.closest('[data-a]');if(!t)return;if(t.dataset.a==='stopgo')stopGo();else if(t.dataset.a==='fiche'&&goal)openLieu(goal)});
+function updArrow(){const f=$('#fleche'),l=lieux[goal];if(!f||!l||!me)return;const b=bearing(me,[l.lat,l.lng]),h=dir();
+  f.setAttribute('transform',`rotate(${(h==null?b:b-h).toFixed(0)})`);const r=$('#rose');if(r)r.setAttribute('transform',`rotate(${h==null?0:(-h).toFixed(0)})`)}
 function updNav(){const l=lieux[goal];if(!l||!me)return;const t=[l.lat,l.lng],d=dist(me,t),b=bearing(me,t);
   if(line)line.setLatLngs([me,t]);else line=L.polyline([me,t],{color:'#1a73e8',weight:4,dashArray:'8 8',interactive:false}).addTo(map);
-  const bb=L.latLngBounds([me,t]);const op=side.classList.contains('open'),narrow=innerWidth<=760;const pad={paddingTopLeft:[30,30],paddingBottomRight:[op&&!narrow?430:30,op&&narrow?side.offsetHeight+30:30],maxZoom:18};if(!fitted||!map.getBounds().contains(bb)){map.fitBounds(bb,pad);fitted=true}
-  const D=$('#navD'),T=$('#navT');if(D){D.textContent=fmtD(d);T.textContent=d<25?'Tu y es !':`vers le ${CARD[Math.round(b/45)%8]} · environ ${Math.max(1,Math.round(d/75))} min à pied · précision ${Math.round(meAcc)} m`}
+  const bb=L.latLngBounds([me,t]);const op=side.classList.contains('open'),narrow=innerWidth<=760;const top=bar.offsetHeight+30;
+  const pad={paddingTopLeft:[30,top],paddingBottomRight:[op&&!narrow?430:30,op&&narrow?side.offsetHeight+30:40],maxZoom:18};
+  if(!fitted||!map.getBounds().pad(-.08).contains(bb)){map.fitBounds(bb,pad);fitted=true}
+  const D=$('#navD'),T=$('#navT');if(D){D.textContent=fmtD(d);T.textContent=d<25?'Tu y es ! Touche ici pour ouvrir la fiche':`à vol d'oiseau, vers le ${CARD[Math.round(b/45)%8]} · ~${Math.max(1,Math.round(d/75))} min · GPS ± ${Math.round(meAcc)} m`}
   updArrow()}
 
 // ---------- Panneau ----------
@@ -87,7 +99,6 @@ async function openLieu(id){sel=id;const l=lieux[id];if(!l)return;draw();freeUrl
   openSide(`<div class="mute">Lieu n° ${esc(l.num)}</div><h2>${esc(l.nom)}</h2>
   <span class="tag" style="background:${famColor(l.famille)}">${esc((FAM[l.famille]||FAM.bio)[0])}</span>${l.approx?'<span class="tag" style="background:#777">Position à vérifier</span>':''}
   ${l.lat==null?'<p class="mute">Pas encore placé sur la carte.</p>':`<div class="row"><button class="btn big" data-a="go">Y aller</button></div>`}
-  <div id="navbox"></div>
   <div class="row"><button class="btn" data-a="here">Je suis sur place</button><button class="btn" data-a="photo">Photo</button></div>
   <div class="row"><button class="btn alt" data-a="gps">Placer à ma position</button><button class="btn alt" data-a="place">Placer sur la carte</button></div>
   <p><b>Quand :</b> ${esc(l.moments)||'—'}<br><b>Quoi chercher :</b> ${esc(l.technique)||'—'}</p>
@@ -96,7 +107,7 @@ async function openLieu(id){sel=id;const l=lieux[id];if(!l)return;draw();freeUrl
   <h3>Visites (${(l.visites||[]).length})</h3>${vis||'<p class="mute">Pas encore de visite. Touche « Je suis sur place » en arrivant : l\'heure servira à retrouver tes fichiers du H5.</p>'}
   <h3>Notes</h3><textarea id="notes" rows="3" placeholder="Ce que tu entends, ce qui change…">${esc(l.notes)}</textarea>
   <div class="row"><button class="btn alt" data-a="savenotes">Enregistrer les notes</button><button class="btn alt" data-a="editlieu">Modifier le lieu</button></div>`);
-  renderNav();if(goal===id)updNav()}
+}
 
 function editLieu(l){openSide(`<h2>${l._new?'Nouveau lieu':'Modifier le lieu'}</h2>
   <label>Nom<input id="eNom" value="${esc(l.nom)}"></label>
@@ -169,8 +180,6 @@ side.addEventListener('click',async e=>{const t=e.target.closest('[data-a]');if(
   case 'close':setView('carte');break;
   case 'open':openLieu(t.dataset.id);break;
   case 'go':startGo(sel);break;
-  case 'stopgo':stopGo();break;
-  case 'compass':startCompass();break;
   case 'here':{const v={id:uid('v'),at:now()};l.visites=[...(l.visites||[]),v];await save(l);toast('Visite notée à '+new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'}));
     editVisite(l,v);const p=await getPos();if(p){Object.assign(v,p);await save(l)}break}
   case 'editvis':editVisite(l,l.visites.find(v=>v.id===t.dataset.id));break;
