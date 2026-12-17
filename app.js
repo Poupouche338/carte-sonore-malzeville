@@ -89,48 +89,66 @@ function updNav(){const l=lieux[goal];if(!l||!me)return;const t=[l.lat,l.lng],d=
 
 // ---------- Panneau ----------
 const side=$('#side');
-function openSide(h,full){side.innerHTML='<button class="close" aria-label="Fermer" data-a="close">×</button>'+h;side.classList.add('open');side.classList.toggle('full',!!full);side.scrollTop=0}
+const IC={
+ go:'<svg viewBox="0 0 24 24"><path d="M12 2 4 21l8-4 8 4z" fill="currentColor"/></svg>',
+ here:'<svg viewBox="0 0 24 24"><path d="M12 2a7 7 0 0 0-7 7c0 5 7 13 7 13s7-8 7-13a7 7 0 0 0-7-7zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5z" fill="currentColor"/></svg>',
+ photo:'<svg viewBox="0 0 24 24"><path d="M9 3 7.2 5H4a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3.2L15 3zm3 14a4.5 4.5 0 1 1 0-9 4.5 4.5 0 0 1 0 9z" fill="currentColor"/></svg>',
+ clock:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 7v5l3 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+ ear:'<svg viewBox="0 0 24 24"><path d="M7 9a5 5 0 0 1 10 0c0 3-3 4-3 7a3 3 0 0 1-5 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M10 9a2 2 0 0 1 4 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>'};
+function openSide(h,full,head){side.innerHTML=(head||'<button class="close" aria-label="Fermer" data-a="close">×</button>')+'<div class="sbody">'+h+'</div>';side.classList.add('open');side.classList.toggle('full',!!full);side.scrollTop=0}
 function closeSide(){side.classList.remove('open');sel=null;draw()}
 function freeUrls(){urls.forEach(u=>URL.revokeObjectURL(u));urls=[]}
-
+const head=(l,sub)=>`<div class="shead" style="--fc:${famColor(l.famille)}"><span class="grip"></span><button class="close" aria-label="Fermer" data-a="close">×</button>
+  <div class="num">${esc(l.num)}</div><div><div class="fam">${esc((FAM[l.famille]||FAM.bio)[0])}${l.approx?' · position à vérifier':''}</div><h2>${esc(l.nom)}</h2>${sub?`<div class="sub">${sub}</div>`:''}</div></div>`;
+const chip=(t,c)=>t?`<span class="chip${c?' '+c:''}">${esc(t)}</span>`:'';
 async function openLieu(id){sel=id;const l=lieux[id];if(!l)return;draw();freeUrls();
-  const photos=[];for(const pid of l.photos||[]){const p=await get('photos',pid);if(p){const u=URL.createObjectURL(p.blob);urls.push(u);photos.push(`<div class="ph"><img src="${u}" alt="Photo"><button class="del" data-a="delphoto" data-id="${esc(pid)}" aria-label="Supprimer la photo">✕</button></div>`)}}
-  const vis=(l.visites||[]).slice().reverse().map(v=>`<div class="visite"><b>${esc(fmtDate(v.at))}</b><div class="mute">${v.lat!=null?'GPS ± '+esc(v.acc)+' m':'Sans GPS'}${v.meteo?' · '+esc(v.meteo):''}${v.vent?' · vent '+esc(v.vent):''}${v.db?' · '+esc(v.db)+' dB':''}</div>${v.phrase?`<div>${esc(v.phrase)}</div>`:''}<div class="row"><button class="btn alt" data-a="editvis" data-id="${esc(v.id)}">Compléter la fiche</button></div></div>`).join('');
-  openSide(`<div class="mute">Lieu n° ${esc(l.num)}</div><h2>${esc(l.nom)}</h2>
-  <span class="tag" style="background:${famColor(l.famille)}">${esc((FAM[l.famille]||FAM.bio)[0])}</span>${l.approx?'<span class="tag" style="background:#777">Position à vérifier</span>':''}
-  ${l.lat==null?'<p class="mute">Pas encore placé sur la carte.</p>':`<div class="row"><button class="btn big" data-a="go">Y aller</button></div>`}
-  <div class="row"><button class="btn" data-a="here">Je suis sur place</button><button class="btn" data-a="photo">Photo</button></div>
-  <div class="row"><button class="btn alt" data-a="gps">Placer à ma position</button><button class="btn alt" data-a="place">Placer sur la carte</button></div>
-  <p><b>Quand :</b> ${esc(l.moments)||'—'}<br><b>Quoi chercher :</b> ${esc(l.technique)||'—'}</p>
+  const photos=[];for(const pid of l.photos||[]){const p=await get('photos',pid);if(p){const u=URL.createObjectURL(p.blob);urls.push(u);photos.push(`<div class="ph"><img src="${u}" alt="Photo du lieu"><button class="del" data-a="delphoto" data-id="${esc(pid)}" aria-label="Supprimer la photo">✕</button></div>`)}}
+  const nv=(l.visites||[]).length;
+  const vis=(l.visites||[]).slice().reverse().map(v=>{const k=[v.geo&&'géo',v.bio&&'bio',v.anth&&'anthropo'].filter(Boolean).join(' · ');const vide=!v.meteo&&!v.vent&&!v.db&&!v.phrase&&!k;
+    return `<button class="vcard" data-a="editvis" data-id="${esc(v.id)}"><div class="vtop"><b>${esc(fmtDate(v.at))}</b><span class="mute">${v.lat!=null?'GPS ± '+esc(v.acc)+' m':'sans GPS'}</span></div>
+    <div class="chips">${chip(v.meteo)}${chip(v.vent&&'vent '+v.vent)}${chip(v.db&&v.db+' dB')}${chip(v.jour)}${chip(k,'k')}${v.calme?chip('calme '+v.calme+'/5'):''}${v.vivant?chip('vivant '+v.vivant+'/5'):''}</div>
+    ${v.phrase?`<div class="phrase">« ${esc(v.phrase)} »</div>`:''}<div class="vlink">${vide?'Remplir la fiche':'Modifier la fiche'} ›</div></button>`}).join('');
+  openSide(`
+  <div class="actions">${l.lat!=null?`<button class="act main" data-a="go">${IC.go}<span>Y aller</span></button>`:`<button class="act main" data-a="gps">${IC.here}<span>Placer ici</span></button>`}
+    <button class="act" data-a="here">${IC.here}<span>Je suis sur place</span></button><button class="act" data-a="photo">${IC.photo}<span>Photo</span></button></div>
+  ${l.lat==null?'<p class="warnbox">Ce lieu n\'est pas encore placé sur la carte.</p>':''}
+  <div class="info2"><div class="icard">${IC.clock}<div><small>Quand y aller</small>${esc(l.moments)||'<span class="mute">À préciser</span>'}</div></div>
+  <div class="icard">${IC.ear}<div><small>Quoi chercher</small>${esc(l.technique)||'<span class="mute">À préciser</span>'}</div></div></div>
   <div id="photoPrev"></div>
-  <h3>Photos (${photos.length})</h3><div class="photos">${photos.join('')||'<span class="mute">Aucune photo.</span>'}</div>
-  <h3>Visites (${(l.visites||[]).length})</h3>${vis||'<p class="mute">Pas encore de visite. Touche « Je suis sur place » en arrivant : l\'heure servira à retrouver tes fichiers du H5.</p>'}
-  <h3>Notes</h3><textarea id="notes" rows="3" placeholder="Ce que tu entends, ce qui change…">${esc(l.notes)}</textarea>
-  <div class="row"><button class="btn alt" data-a="savenotes">Enregistrer les notes</button><button class="btn alt" data-a="editlieu">Modifier le lieu</button></div>`);
+  <h3>Photos <span class="count">${photos.length}</span></h3>${photos.length?`<div class="strip">${photos.join('')}</div>`:`<button class="empty" data-a="photo">${IC.photo}Ajouter une première photo</button>`}
+  <h3>Visites <span class="count">${nv}</span></h3>${vis||'<p class="empty">Touche « Je suis sur place » en arrivant. L\'heure notée servira à retrouver tes fichiers du H5.</p>'}
+  <h3>Notes</h3><textarea id="notes" rows="3" placeholder="Ce que tu entends, ce qui change… (enregistré automatiquement)">${esc(l.notes)}</textarea>
+  <details class="reglages"><summary>Réglages du lieu</summary><div class="row"><button class="btn alt" data-a="gps">Placer à ma position</button><button class="btn alt" data-a="place">Placer sur la carte</button><button class="btn alt" data-a="editlieu">Modifier le nom, la famille…</button></div></details>`,false,head(l));
 }
 
-function editLieu(l){openSide(`<h2>${l._new?'Nouveau lieu':'Modifier le lieu'}</h2>
-  <label>Nom<input id="eNom" value="${esc(l.nom)}"></label>
-  <label>Famille<select id="eFam">${Object.entries(FAM).map(([k,v])=>`<option value="${k}"${k===l.famille?' selected':''}>${esc(v[0])}</option>`).join('')}</select></label>
-  <label>Quand y aller<input id="eMom" value="${esc(l.moments)}"></label>
-  <label>Quoi chercher<input id="eTech" value="${esc(l.technique)}"></label>
-  <div class="row"><button class="btn" data-a="savelieu">Enregistrer</button>${l._new?'':'<button class="btn warn" data-a="dellieu">Supprimer le lieu</button>'}</div>`)}
+function editLieu(l){openSide(`
+  <label>Nom<input id="eNom" value="${esc(l.nom)}" placeholder="Ex. : lavoir de la rue…"></label>
+  <label>Famille</label><div class="seg wrap">${Object.entries(FAM).map(([k,v])=>`<label style="--fc:${v[1]}"><input type="radio" name="eFam" value="${k}"${k===l.famille?' checked':''}><span>${esc(v[0])}</span></label>`).join('')}</div>
+  <label>Quand y aller<input id="eMom" value="${esc(l.moments)}" placeholder="Aube de mai, nuit d'été…"></label>
+  <label>Quoi chercher<input id="eTech" value="${esc(l.technique)}" placeholder="Ce qui fait l'empreinte du lieu"></label>
+  <div class="row"><button class="btn" data-a="savelieu">Enregistrer</button>${l._new?'':'<button class="btn warn" data-a="dellieu">Supprimer le lieu</button>'}</div>`,true,
+  `<div class="shead plain"><button class="close" aria-label="Fermer" data-a="close">×</button><h2>${l._new?'Nouveau lieu':'Modifier le lieu'}</h2></div>`)}
 
-const VF=[['meteo','Météo (ciel, température)'],['vent','Vent'],['db','Niveau moyen (dB)'],['jour','Jour particulier']];
-function editVisite(l,v){const k=(n,t)=>`<label class="chk"><input type="checkbox" id="v_${n}"${v[n]?' checked':''}>${t}</label><input id="v_${n}T" value="${esc(v[n+'T'])}" placeholder="Quoi ?">`;
-  const s=(n,t)=>`<label>${t}<select id="v_${n}"><option value=""></option>${[1,2,3,4,5].map(i=>`<option${+v[n]===i?' selected':''}>${i}</option>`).join('')}</select></label>`;
-  openSide(`<div class="mute">${esc(l.nom)}</div><h2>Fiche du ${esc(fmtDate(v.at))}</h2>
-  <div class="mute">${v.lat!=null?`GPS ${v.lat.toFixed(5)}, ${v.lng.toFixed(5)} (± ${esc(v.acc)} m)`:'Pas de position GPS'}</div>
-  <div class="grid2"><label>Météo<input id="v_meteo" value="${esc(v.meteo)}" placeholder="Soleil, 8 °C"></label>
-  <label>Vent<select id="v_vent">${['','nul','faible','fort'].map(o=>`<option${v.vent===o?' selected':''}>${o}</option>`).join('')}</select></label>
-  <label>Niveau (dB)<input id="v_db" inputmode="decimal" value="${esc(v.db)}"></label>
-  <label>Jour<select id="v_jour">${['','semaine','dimanche','férié','vacances','neige'].map(o=>`<option${v.jour===o?' selected':''}>${o}</option>`).join('')}</select></label></div>
-  <h3>Ce qu'on entend</h3>${k('geo','Géophonie (vent, eau, pluie)')}${k('bio','Biophonie (oiseaux, insectes…)')}${k('anth','Anthropophonie (trafic, voix, cloches…)')}
-  <h3>Lecture à la Schafer</h3><label>Tonalité (le fond)<input id="v_tonalite" value="${esc(v.tonalite)}"></label><label>Signaux<input id="v_signaux" value="${esc(v.signaux)}"></label><label>Empreinte du lieu<input id="v_empreinte" value="${esc(v.empreinte)}"></label>
-  <div class="grid2">${s('calme','Calme (1 à 5)')}${s('vivant','Vivant (1 à 5)')}</div>
-  <label>Une phrase<textarea id="v_phrase" rows="2">${esc(v.phrase)}</textarea></label>
-  <div class="row"><button class="btn" data-a="savevis" data-id="${esc(v.id)}">Enregistrer la fiche</button><button class="btn warn" data-a="delvis" data-id="${esc(v.id)}">Supprimer</button></div>`,true)}
-function readVisite(v){for(const n of ['meteo','vent','db','jour','tonalite','signaux','empreinte','calme','vivant','phrase'])v[n]=$('#v_'+n).value.trim();for(const n of ['geo','bio','anth']){v[n]=$('#v_'+n).checked;v[n+'T']=$('#v_'+n+'T').value.trim()}v.maj=now();return v}
+const seg=(n,opts,val,cls)=>`<div class="seg${cls?' '+cls:''}">${opts.map(o=>{const[v,t]=Array.isArray(o)?o:[o,o];return `<label><input type="radio" name="v_${n}" value="${esc(v)}"${String(val??'')===String(v)?' checked':''}><span>${esc(t)}</span></label>`}).join('')}</div>`;
+function editVisite(l,v){
+  const k=(n,t,c)=>`<div class="kz${v[n]?' on':''}" style="--fc:${c}"><label class="ktog"><input type="checkbox" id="v_${n}"${v[n]?' checked':''}><span>${t}</span></label><input id="v_${n}T" value="${esc(v[n+'T'])}" placeholder="Quoi exactement ?"></div>`;
+  openSide(`
+  <section class="card"><h4>Conditions</h4>
+  <label>Météo<input id="v_meteo" value="${esc(v.meteo)}" placeholder="Soleil, 8 °C"></label>
+  <label>Vent</label>${seg('vent',['nul','faible','fort'],v.vent)}
+  <label>Jour</label>${seg('jour',['semaine','dimanche','férié','vacances','neige'],v.jour,'wrap j')}
+  <label>Niveau moyen (dB)<input id="v_db" inputmode="decimal" value="${esc(v.db)}" placeholder="Lu sur l'appli sonomètre"></label></section>
+  <section class="card"><h4>Ce qu'on entend</h4>${k('geo','Géophonie · vent, eau, pluie','var(--geo)')}${k('bio','Biophonie · oiseaux, insectes','var(--bio)')}${k('anth','Anthropophonie · trafic, voix, cloches','var(--anth)')}</section>
+  <section class="card"><h4>Lecture à la Schafer</h4><label>Tonalité, le fond permanent<input id="v_tonalite" value="${esc(v.tonalite)}"></label><label>Signaux, ce qui ressort<input id="v_signaux" value="${esc(v.signaux)}"></label><label>Empreinte, le son propre au lieu<input id="v_empreinte" value="${esc(v.empreinte)}"></label></section>
+  <section class="card"><h4>Ressenti</h4><label>Calme</label>${seg('calme',[1,2,3,4,5],v.calme)}<label>Vivant</label>${seg('vivant',[1,2,3,4,5],v.vivant)}
+  <label>Une phrase<textarea id="v_phrase" rows="2" placeholder="Ce que tu retiens de ce moment">${esc(v.phrase)}</textarea></label></section>
+  <div class="row sticky"><button class="btn" data-a="savevis" data-id="${esc(v.id)}">Enregistrer la fiche</button><button class="btn alt" data-a="delvis" data-id="${esc(v.id)}">Supprimer</button></div>`,true,
+  `<div class="shead" style="--fc:${famColor(l.famille)}"><button class="close" aria-label="Fermer" data-a="close">×</button><div class="num">${esc(l.num)}</div><div><div class="fam">${esc(l.nom)}</div><h2>Visite du ${esc(fmtDate(v.at))}</h2><div class="sub" id="vgps">${v.lat!=null?`GPS ${v.lat.toFixed(5)}, ${v.lng.toFixed(5)} · ± ${esc(v.acc)} m`:'Position GPS en cours…'}</div></div></div>`)}
+const radio=n=>document.querySelector(`input[name="${n}"]:checked`)?.value||'';
+function readVisite(v){for(const n of ['meteo','db','tonalite','signaux','empreinte','phrase'])v[n]=$('#v_'+n).value.trim();for(const n of ['vent','jour','calme','vivant'])v[n]=radio('v_'+n);for(const n of ['geo','bio','anth']){v[n]=$('#v_'+n).checked;v[n+'T']=$('#v_'+n+'T').value.trim()}v.maj=now();return v}
+side.addEventListener('change',async e=>{const l=lieux[sel];
+  if(e.target.id==='notes'&&l){l.notes=e.target.value;await save(l);toast('Notes enregistrées')}
+  const kz=e.target.closest('.kz');if(kz&&e.target.type==='checkbox')kz.classList.toggle('on',e.target.checked)});
 
 function showList(){const arr=visibles().map(l=>({l,d:me&&l.lat!=null?dist(me,[l.lat,l.lng]):null}));
   if(me)arr.sort((a,b)=>(a.d??1e9)-(b.d??1e9));
@@ -177,11 +195,11 @@ let tmpLieu=null;
 side.addEventListener('click',async e=>{const t=e.target.closest('[data-a]');if(!t)return;const a=t.dataset.a,l=lieux[sel];
   const confirm2=()=>{if(t.classList.contains('sure'))return true;t.classList.add('sure');const old=t.textContent;t.textContent='Sûr ?';setTimeout(()=>{if(t.isConnected){t.classList.remove('sure');t.textContent=old}},4000);return false};
   switch(a){
-  case 'close':setView('carte');break;
+  case 'close':if(e.target.closest('.shead')&&sel&&lieux[sel]&&side.querySelector('#v_meteo,#eNom')&&!lieux[sel]._new){openLieu(sel)}else setView('carte');break;
   case 'open':openLieu(t.dataset.id);break;
   case 'go':startGo(sel);break;
   case 'here':{const v={id:uid('v'),at:now()};l.visites=[...(l.visites||[]),v];await save(l);toast('Visite notée à '+new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'}));
-    editVisite(l,v);const p=await getPos();if(p){Object.assign(v,p);await save(l)}break}
+    editVisite(l,v);const p=await getPos();if(p){Object.assign(v,p);await save(l)}const g=$('#vgps');if(g)g.textContent=p?`GPS ${p.lat.toFixed(5)}, ${p.lng.toFixed(5)} · ± ${p.acc} m`:'Pas de position GPS';break}
   case 'editvis':editVisite(l,l.visites.find(v=>v.id===t.dataset.id));break;
   case 'savevis':{const v=l.visites.find(v=>v.id===t.dataset.id);readVisite(v);await save(l);toast('Fiche enregistrée');openLieu(l.id);break}
   case 'delvis':if(!confirm2())return;l.visites=l.visites.filter(v=>v.id!==t.dataset.id);await save(l);openLieu(l.id);break;
@@ -193,9 +211,8 @@ side.addEventListener('click',async e=>{const t=e.target.closest('[data-a]');if(
   case 'gps':{toast('Recherche de ta position…');const p=await getPos();if(!p){toast('Position introuvable : vérifie que la localisation est autorisée');return}
     Object.assign(l,{lat:+p.lat.toFixed(6),lng:+p.lng.toFixed(6),approx:false});await save(l);map.setView([l.lat,l.lng],18);draw();openLieu(l.id);toast(`Lieu placé (précision ± ${p.acc} m)`);break}
   case 'place':placing=sel;side.classList.remove('open');toast('Touche la carte à l\'endroit du lieu');break;
-  case 'savenotes':l.notes=$('#notes').value;await save(l);toast('Notes enregistrées');break;
   case 'editlieu':editLieu(l);break;
-  case 'savelieu':{const x=tmpLieu&&tmpLieu.id===sel?tmpLieu:l;x.nom=$('#eNom').value.trim()||'Lieu sans nom';x.famille=$('#eFam').value;x.moments=$('#eMom').value;x.technique=$('#eTech').value;delete x._new;tmpLieu=null;await save(x);draw();openLieu(x.id);break}
+  case 'savelieu':{const x=tmpLieu&&tmpLieu.id===sel?tmpLieu:l;x.nom=$('#eNom').value.trim()||'Lieu sans nom';x.famille=radio('eFam')||'bio';x.moments=$('#eMom').value;x.technique=$('#eTech').value;delete x._new;tmpLieu=null;await save(x);draw();openLieu(x.id);break}
   case 'dellieu':if(!confirm2())return;l.supprime=true;await save(l);toast('Lieu supprimé');closeSide();break;
   case 'new':{toast('Recherche de ta position…');const p=await getPos();const c=p?[p.lat,p.lng]:[map.getCenter().lat,map.getCenter().lng];
     const num=Math.max(0,...Object.values(lieux).map(x=>+x.num||0))+1;tmpLieu={id:uid('l'),num,nom:'',famille:'bio',lat:+c[0].toFixed(6),lng:+c[1].toFixed(6),approx:!p,moments:'',technique:'',notes:'',photos:[],visites:[],_new:true};
